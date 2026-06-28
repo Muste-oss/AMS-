@@ -452,10 +452,32 @@ async function api(params) {
     showToast('Configure the Apps Script URL in Settings first.', 'error');
     return null;
   }
+  // Apps Script reliably reads GET params via e.parameter.
+  // photoUrl is large base64 — strip it here, use apiWithPhoto() for check-in.
   const url = new URL(state.scriptUrl);
-  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
+  Object.entries(params).forEach(([k, v]) => {
+    if (k !== 'photoUrl') url.searchParams.set(k, v);
+  });
   try {
     const res = await fetch(url.toString());
+    return await res.json();
+  } catch (e) {
+    showToast('Connection error: ' + e.message, 'error');
+    return null;
+  }
+}
+
+// Used only for checkIn — sends photo as a form field via POST.
+// Apps Script reads FormData fields in e.parameter just like GET params.
+async function apiWithPhoto(params) {
+  if (!state.scriptUrl) {
+    showToast('Configure the Apps Script URL in Settings first.', 'error');
+    return null;
+  }
+  try {
+    const form = new FormData();
+    Object.entries(params).forEach(([k, v]) => form.append(k, String(v)));
+    const res = await fetch(state.scriptUrl, { method: 'POST', body: form });
     return await res.json();
   } catch (e) {
     showToast('Connection error: ' + e.message, 'error');
@@ -626,22 +648,112 @@ function startGPS() {
   if (!navigator.geolocation) {
     state.gpsError = 'GPS not supported on this device.';
     state.gpsLoading = false;
+    if (state.page === 'checkin') renderCheckin();
     return;
   }
-  navigator.geolocation.watchPosition(
+
+  // Called whenever we successfully get a position (from either getCurrentPosition or watchPosition)
+  function onPos(pos) {
+    state.gps = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy) };
+    state.gpsError = null;
+    state.gpsLoading = false;
+    if (state.page === 'checkin') {
+      _selfieDataUrl ? updateGpsStatus() : renderCheckin();
+    }
+  }
+
+  // Final error — only shown after ALL retries exhausted
+  function showError(code) {
+    // Code 1 = permission denied (real), 2 = unavailable, 3 = timeout
+    // Only show "permission denied" for code 1. For 2 and 3, show a soft
+    // message so users don't think they need to change settings.
+    if (code === 1) {
+      state.gpsError = 'Location blocked. In your browser, go to Settings > Site Settings > Location and allow this site.';
+    } else {
+      state.gpsError = "Could not get location. Make sure GPS is on and your GPS is enabled. Tap Retry to try again.";
+    }
+    state.gpsLoading = false;
+    if (state.page === 'checkin') {
+      _selfieDataUrl ? updateGpsStatus() : renderCheckin();
+    }
+  }
+
+  // Step 2: once permission is confirmed, start a continuous watch for updates
+  function startWatch() {
+    if (state._gpsWatchId) navigator.geolocation.clearWatch(state._gpsWatchId);
+    state._gpsWatchId = navigator.geolocation.watchPosition(
+      onPos,
+      () => { /* watch errors are non-fatal — we already have a position */ },
+      { enableHighAccuracy: true, maximumAge: 15000, timeout: 30000 }
+    );
+  }
+
+  // Step 1: Use getCurrentPosition with LOW accuracy first — this is fast,
+  // works indoors, and importantly does NOT trigger the "denied" error on
+  // Android even when the GPS chip isn't ready yet.
+  // Then immediately try high-accuracy in the background via watchPosition.
+  navigator.geolocation.getCurrentPosition(
     pos => {
-      state.gps = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy) };
-      state.gpsError = null;
-      state.gpsLoading = false;
-      if (state.page === 'checkin') renderCheckin();
+      onPos(pos);   // show location immediately (may be coarse)
+      startWatch(); // start refining with high accuracy
     },
     err => {
-      state.gpsError = err.message;
-      state.gpsLoading = false;
-      if (state.page === 'checkin') renderCheckin();
+      if (err.code === 1) {
+        // Genuine permission denial — nothing we can do
+        showError(1);
+        return;
+      }
+      // Code 2 or 3 — GPS not ready yet. Try one more time with a longer timeout.
+      navigator.geolocation.getCurrentPosition(
+        pos => { onPos(pos); startWatch(); },
+        err2 => showError(err2.code),
+        { enableHighAccuracy: false, maximumAge: 60000, timeout: 25000 }
+      );
     },
-    { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+    { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 }
   );
+}
+
+// Manual retry button shown in the GPS error state
+function retryGPS() {
+  state.gpsError = null;
+  state.gpsLoading = true;
+  state._gpsLowAccTried = false;
+  if (state._gpsWatchId) {
+    navigator.geolocation.clearWatch(state._gpsWatchId);
+    state._gpsWatchId = null;
+  }
+  if (state.page === 'checkin') renderCheckin();
+  startGPS();
+}
+
+// Updates only the GPS status row and check-in/out button states
+// without wiping the selfie preview.
+function updateGpsStatus() {
+  let html = '';
+  if (state.gpsLoading) {
+    html = `<div class="gps-status checking"><i class="ti ti-loader-2"></i> Getting your location...</div>`;
+  } else if (state.gpsError) {
+    html = `<div class="gps-status error" style="flex-direction:column; gap:8px; text-align:center;">
+      <div><i class="ti ti-map-pin-off"></i> ${state.gpsError}</div>
+      <button class="btn btn-secondary btn-sm" onclick="retryGPS()" style="margin-top:4px;"><i class="ti ti-refresh"></i> Tap to Retry</button>
+    </div>`;
+  } else if (state.gps) {
+    html = `<div class="gps-status ok"><i class="ti ti-map-pin"></i> Location acquired (±${state.gps.acc}m)</div>`;
+  }
+  // Replace the GPS status element if it exists in the DOM
+  const existing = document.querySelector('.gps-status');
+  if (existing) {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    existing.replaceWith(tmp.firstElementChild);
+  }
+  // Enable/disable the check buttons based on GPS state
+  const btnIn  = document.getElementById('btn-checkin');
+  const btnOut = document.getElementById('btn-checkout');
+  const noGps  = !state.gps || state.gpsLoading;
+  if (btnIn)  btnIn.disabled  = noGps;
+  if (btnOut) btnOut.disabled = noGps;
 }
 
 // ============================================================
@@ -695,7 +807,13 @@ function renderCheckin() {
   if (state.gpsLoading) {
     gpsHtml = `<div class="gps-status checking"><i class="ti ti-loader-2"></i> Getting your location...</div>`;
   } else if (state.gpsError) {
-    gpsHtml = `<div class="gps-status error"><i class="ti ti-map-pin-off"></i> GPS error: ${state.gpsError}</div>`;
+    gpsHtml = `
+      <div class="gps-status error" style="flex-direction:column; gap:8px; text-align:center;">
+        <div><i class="ti ti-map-pin-off"></i> ${state.gpsError}</div>
+        <button class="btn btn-secondary btn-sm" onclick="retryGPS()" style="margin-top:4px;">
+          <i class="ti ti-refresh"></i> Tap to Retry
+        </button>
+      </div>`;
   } else if (state.gps) {
     gpsHtml = `<div class="gps-status ok"><i class="ti ti-map-pin"></i> Location acquired (±${state.gps.acc}m)</div>`;
   }
@@ -796,7 +914,7 @@ async function doCheckIn() {
   if (!state.gps) { showToast('GPS location not available.', 'error'); return; }
   if (!_selfieDataUrl) { showToast('Please take a selfie photo first.', 'error'); return; }
   setBtn('btn-checkin', true, 'Checking in...');
-  const data = await api({
+  const data = await apiWithPhoto({
     action: 'checkIn',
     empId: state.user.id,
     lat: state.gps.lat,
@@ -807,8 +925,25 @@ async function doCheckIn() {
   setBtn('btn-checkin', false, '<i class="ti ti-login"></i> Check In');
   if (!data) return;
   if (data.ok) {
-    showToast(`Checked in at ${data.time} — ${data.status === 'late' ? '⚠ Late' : '✓ On time'}`, data.status === 'late' ? 'info' : 'success');
     _selfieDataUrl = null;
+    // Re-render first so the card exists, then show status
+    renderCheckin();
+    if (data.status === 'late') {
+      // Show persistent late banner inside the card AND a toast
+      showToast('⚠ You checked in LATE!', 'info');
+      const banner = document.createElement('div');
+      banner.id = 'late-banner';
+      banner.style.cssText = 'background:#fffbeb;border:2px solid #d97706;border-radius:10px;padding:14px 18px;margin:14px 0;text-align:center;';
+      banner.innerHTML = '<div style="font-size:22px;">⚠️</div>' +
+        '<div style="font-size:16px;font-weight:700;color:#d97706;margin-top:4px;">Late Check-In</div>' +
+        '<div style="font-size:14px;color:#92400e;margin-top:4px;">You checked in at <strong>' + data.time + '</strong></div>' +
+        '<div style="font-size:12px;color:#b45309;margin-top:4px;">This has been recorded as a late arrival.</div>';
+      // Insert banner before the check-in/check-out buttons
+      const btn = document.getElementById('btn-checkin');
+      if (btn) btn.closest('div').before(banner);
+    } else {
+      showToast('✓ Checked in on time at ' + data.time, 'success');
+    }
   } else {
     showToast(data.error || 'Check-in failed', 'error');
   }
@@ -847,7 +982,7 @@ async function renderMyHistory() {
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Date</th><th>Check In</th><th>Check Out</th><th>Status</th></tr></thead>
+          <thead><tr><th>Date</th><th>Check In</th><th>Check Out</th><th>Status</th><th>Selfie</th></tr></thead>
           <tbody>
             ${checkIns.length ? checkIns.slice().reverse().map(r => `
               <tr>
@@ -855,7 +990,8 @@ async function renderMyHistory() {
                 <td>${r.checkIn || '-'}</td>
                 <td>${checkOuts[r.date] || '-'}</td>
                 <td><span class="badge ${r.status === 'on_time' ? 'green' : r.status === 'late' ? 'amber' : r.status === 'emergency' ? 'blue' : 'gray'}">${r.status.replace('_',' ')}</span></td>
-              </tr>`).join('') : '<tr><td colspan="4" style="text-align:center; color:var(--text3); padding:32px;">No records yet</td></tr>'}
+                <td>${r.photoUrl ? `<img src="${r.photoUrl}" style="width:40px; height:40px; object-fit:cover; border-radius:6px; border:2px solid var(--border); cursor:pointer;" onclick="openModal('My Selfie — ${r.date}', '<div style=text-align:center><img src=${JSON.stringify(r.photoUrl)} style=width:100%;max-width:300px;border-radius:12px; alt=selfie></div>')" title="View selfie">` : '<span style="color:var(--text3);font-size:12px;">—</span>'}</td>
+              </tr>`).join('') : '<tr><td colspan="5" style="text-align:center; color:var(--text3); padding:32px;">No records yet</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -1250,6 +1386,7 @@ async function renderAllAttendance() {
   const data = await api({ action: 'getAttendance', date: today_ });
   if (!data?.ok) return;
   const records = data.data.filter(r => r.type === 'check_in');
+  state._lastAttRecords = records; // stored so viewSelfie() can look up photoUrl
   setContent(`
     <div class="page-header">
       <div><div class="page-title">All Attendance</div></div>
@@ -1261,7 +1398,7 @@ async function renderAllAttendance() {
     <div class="card" id="att-table">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Name</th><th>Office</th><th>Check In</th><th>Status</th><th>Device</th></tr></thead>
+          <thead><tr><th>Name</th><th>Office</th><th>Check In</th><th>Status</th><th>Selfie</th><th>Device</th></tr></thead>
           <tbody id="att-body">
             ${records.length ? records.map(r => `
               <tr>
@@ -1269,8 +1406,9 @@ async function renderAllAttendance() {
                 <td style="font-size:12px; color:var(--text2);">${r.officeId}</td>
                 <td>${r.checkIn}</td>
                 <td><span class="badge ${r.status==='on_time'?'green':r.status==='late'?'amber':r.status==='emergency'?'blue':'gray'}">${r.status.replace('_',' ')}</span></td>
+                <td>${r.photoUrl ? `<button class="btn btn-secondary btn-sm" onclick="viewSelfie('${r.name}', '${r.checkIn}', event)"><i class="ti ti-camera"></i> View</button>` : '<span style="color:var(--text3);font-size:12px;">—</span>'}</td>
                 <td style="font-size:11px; color:var(--text3); max-width:160px; overflow:hidden;">${r.device||'-'}</td>
-              </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--text3);">No records for this date</td></tr>'}
+              </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text3);">No records for this date</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -1282,14 +1420,17 @@ async function loadAttendanceForDate(date) {
   const data = await api({ action: 'getAttendance', date });
   if (!data?.ok) return;
   const records = data.data.filter(r => r.type === 'check_in');
+  // Store records so viewSelfie() can look up photoUrl by name+time
+  state._lastAttRecords = records;
   document.getElementById('att-body').innerHTML = records.length ? records.map(r => `
     <tr>
       <td style="font-weight:500;">${r.name}</td>
       <td style="font-size:12px; color:var(--text2);">${r.officeId}</td>
       <td>${r.checkIn}</td>
       <td><span class="badge ${r.status==='on_time'?'green':r.status==='late'?'amber':r.status==='emergency'?'blue':'gray'}">${r.status.replace('_',' ')}</span></td>
+      <td>${r.photoUrl ? `<button class="btn btn-secondary btn-sm" onclick="viewSelfie('${r.name}', '${r.checkIn}', event)"><i class="ti ti-camera"></i> View</button>` : '<span style="color:var(--text3);font-size:12px;">—</span>'}</td>
       <td style="font-size:11px; color:var(--text3);">${r.device||'-'}</td>
-    </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--text3);">No records</td></tr>';
+    </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text3);">No records</td></tr>';
 }
 
 // --- CORRECT RECORD (Admin) ---
@@ -1481,7 +1622,7 @@ async function generateReport() {
   document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-loader-2"></i><p>Generating report...</p></div>`;
 
   const [attData, empData, offData] = await Promise.all([
-    api({ action: 'getAttendance' }),
+    api({ action: 'getAttendance', dateFrom, dateTo, officeId }),
     api({ action: 'getEmployees' }),
     api({ action: 'getOffices' })
   ]);
@@ -1931,6 +2072,30 @@ async function decideRegistration(rowIndex, decision) {
   } else {
     showToast(data?.error || 'Failed.', 'error');
   }
+}
+
+// ============================================================
+// SELFIE VIEWER
+// ============================================================
+function viewSelfie(name, checkIn, event) {
+  if (event) event.stopPropagation();
+  const records = state._lastAttRecords || [];
+  const rec = records.find(r => r.name === name && r.checkIn === checkIn);
+  if (!rec || !rec.photoUrl) {
+    showToast('No photo available for this record.', 'info');
+    return;
+  }
+  openModal(
+    `📷 Selfie — ${name}`,
+    `<div style="text-align:center;">
+      <div style="font-size:13px; color:var(--text2); margin-bottom:12px;">
+        Check-in at <strong>${checkIn}</strong>
+        ${rec.status === 'late' ? '<span class="badge amber" style="margin-left:8px;">Late</span>' : '<span class="badge green" style="margin-left:8px;">On time</span>'}
+      </div>
+      <img src="${rec.photoUrl}" style="width:100%; max-width:320px; border-radius:12px; border:3px solid var(--border);" alt="Selfie of ${name}">
+      <div style="font-size:11px; color:var(--text3); margin-top:10px;">📍 ${rec.officeId} &nbsp;|&nbsp; ${rec.date}</div>
+    </div>`
+  );
 }
 
 // ============================================================
