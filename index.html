@@ -288,6 +288,41 @@ tr:hover td { background: var(--surface2); }
       GPS location is required for check-in. Allow location access when prompted.
     </p>
     <div id="login-error" class="hidden" style="margin-top:12px; padding:10px; background:var(--red-bg); color:var(--red); border-radius:8px; font-size:13px; text-align:center;"></div>
+    <div style="margin-top:16px; text-align:center;">
+      <button onclick="showSelfRegister()" style="background:none; border:none; color:var(--accent); font-size:13px; cursor:pointer; text-decoration:underline;">
+        New employee? Register here
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- REGISTER SCREEN -->
+<div id="register-screen" class="hidden" style="min-height:100vh; background:linear-gradient(135deg,#0f4c8a 0%,#1e6fdb 100%); display:flex; align-items:center; justify-content:center; padding:16px;">
+  <div class="login-box" style="max-height:90vh; overflow-y:auto;">
+    <div class="login-logo">
+      <i class="ti ti-user-plus" style="font-size:36px; color:var(--accent);"></i>
+      <h1>Register Account</h1>
+      <p>Submit for admin approval</p>
+    </div>
+    <div class="form-group"><label class="form-label">Full name</label><input class="form-input" id="reg-name" placeholder="Abdi Hassan"></div>
+    <div class="form-group"><label class="form-label">Phone number</label><input class="form-input" id="reg-phone" placeholder="0933000000" type="tel"></div>
+    <div class="form-group"><label class="form-label">PIN (4 digits)</label><input class="form-input" id="reg-pin" type="password" maxlength="4" placeholder="****"></div>
+    <div class="form-group"><label class="form-label">Confirm PIN</label><input class="form-input" id="reg-confirm" type="password" maxlength="4" placeholder="****"></div>
+    <div class="form-group"><label class="form-label">Office</label><select class="form-select" id="reg-office"><option>Loading...</option></select></div>
+    <div class="form-group"><label class="form-label">Shift</label>
+      <select class="form-select" id="reg-shift">
+        <option value="single">Single Shift (7:40 – 17:00)</option>
+        <option value="morning">Morning Shift (7:05 – 13:40)</option>
+        <option value="afternoon">Afternoon Shift (13:40 – 20:40)</option>
+      </select>
+    </div>
+    <button class="btn btn-primary" style="width:100%; justify-content:center;" onclick="doRegister()">
+      <i class="ti ti-send"></i> Submit Registration
+    </button>
+    <button onclick="hideRegister()" style="background:none; border:none; color:var(--text3); font-size:13px; cursor:pointer; margin-top:12px; width:100%; text-align:center;">
+      ← Back to login
+    </button>
+  </div>
   </div>
 </div>
 
@@ -316,6 +351,9 @@ tr:hover td { background: var(--surface2); }
         </button>
         <button class="nav-item" data-page="my-history" onclick="nav('my-history')">
           <i class="ti ti-history"></i> My History
+        </button>
+        <button class="nav-item" data-page="profile" onclick="nav('profile')">
+          <i class="ti ti-user-circle"></i> My Profile
         </button>
       </div>
       <div class="nav-section" id="nav-supervisor-section">
@@ -346,6 +384,12 @@ tr:hover td { background: var(--surface2); }
         </button>
         <button class="nav-item" data-page="approve-emergency" onclick="nav('approve-emergency')">
           <i class="ti ti-urgent"></i> Emergency Queue
+        </button>
+        <button class="nav-item" data-page="pending-registrations" onclick="nav('pending-registrations')">
+          <i class="ti ti-user-plus"></i> Registrations
+        </button>
+        <button class="nav-item" data-page="temp-assignments" onclick="nav('temp-assignments')">
+          <i class="ti ti-arrows-transfer-up"></i> Temp Assignments
         </button>
         <button class="nav-item" data-page="reports" onclick="nav('reports')">
           <i class="ti ti-chart-bar"></i> Reports
@@ -440,6 +484,83 @@ async function doLogin() {
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('app').classList.remove('hidden');
   initApp();
+
+  // Force PIN change on first login
+  if (data.mustChangePwd) {
+    setTimeout(() => showChangePinModal(true), 400);
+  }
+}
+
+function showChangePinModal(forced) {
+  openModal(forced ? '🔐 Set your new PIN' : 'Change PIN', `
+    ${forced ? `<div style="background:var(--amber-bg); border:1px solid var(--amber-border); border-radius:8px; padding:10px 14px; font-size:13px; color:var(--amber); margin-bottom:16px;">
+      <strong>First login detected.</strong> You must set a new personal PIN before continuing.
+    </div>` : ''}
+    <div class="form-group">
+      <label class="form-label">Current PIN</label>
+      <input class="form-input" id="cp-old" type="password" maxlength="4" placeholder="****">
+    </div>
+    <div class="form-group">
+      <label class="form-label">New PIN (4 digits)</label>
+      <input class="form-input" id="cp-new" type="password" maxlength="4" placeholder="****">
+    </div>
+    <div class="form-group">
+      <label class="form-label">Confirm new PIN</label>
+      <input class="form-input" id="cp-confirm" type="password" maxlength="4" placeholder="****">
+    </div>`,
+    [{ label: 'Set new PIN', cls: 'btn-primary', action: async () => {
+      const oldPin = v('cp-old'), newPin = v('cp-new'), confirm_ = v('cp-confirm');
+      if (!oldPin || !newPin) { showToast('Fill all fields.', 'error'); return; }
+      if (newPin.length < 4) { showToast('PIN must be 4 digits.', 'error'); return; }
+      if (newPin !== confirm_) { showToast('PINs do not match.', 'error'); return; }
+      if (newPin === oldPin) { showToast('New PIN must be different.', 'error'); return; }
+      const data = await api({ action: 'changePin', empId: state.user.id, oldPin, newPin });
+      if (data?.ok) {
+        closeModal();
+        showToast('PIN changed successfully!', 'success');
+      } else {
+        showToast(data?.error || 'Failed to change PIN.', 'error');
+      }
+    }}],
+    forced // if forced, don't allow closing
+  );
+}
+
+function showSelfRegister() {
+  document.getElementById('login-screen').classList.add('hidden');
+  document.getElementById('register-screen').classList.remove('hidden');
+  loadRegisterOffices();
+}
+
+function hideRegister() {
+  document.getElementById('register-screen').classList.add('hidden');
+  document.getElementById('login-screen').classList.remove('hidden');
+}
+
+async function loadRegisterOffices() {
+  const data = await api({ action: 'getOffices' });
+  const sel = document.getElementById('reg-office');
+  if (data?.ok && data.data.length) {
+    sel.innerHTML = data.data.map(o => `<option value="${o.id}">${o.name}</option>`).join('');
+  } else {
+    sel.innerHTML = '<option value="">No offices available</option>';
+  }
+}
+
+async function doRegister() {
+  const name = v('reg-name'), phone = v('reg-phone'),
+        pin = v('reg-pin'), confirm_ = v('reg-confirm'),
+        officeId = v('reg-office'), shift = v('reg-shift');
+  if (!name || !phone || !pin) { showToast('Fill all required fields.', 'error'); return; }
+  if (pin !== confirm_) { showToast('PINs do not match.', 'error'); return; }
+  if (pin.length < 4) { showToast('PIN must be 4 digits.', 'error'); return; }
+  const data = await api({ action: 'selfRegister', name, phone, pin, officeId, shift });
+  if (data?.ok) {
+    showToast('Registration submitted! Wait for admin approval.', 'success');
+    setTimeout(hideRegister, 2000);
+  } else {
+    showToast(data?.error || 'Registration failed.', 'error');
+  }
 }
 
 function showLoginError(msg) {
@@ -469,19 +590,13 @@ function initApp() {
   roleBadge.textContent = u.role;
   roleBadge.className = 'badge ' + (u.role === 'admin' ? 'purple' : u.role === 'supervisor' ? 'blue' : 'gray');
 
-  // Show/hide nav sections
   document.getElementById('nav-supervisor-section').style.display =
     (u.role === 'admin' || u.role === 'supervisor') ? '' : 'none';
   document.getElementById('nav-admin-section').style.display =
     u.role === 'admin' ? '' : 'none';
 
-  // Mobile nav
   buildMobileNav(u.role);
-
-  // Start GPS
   startGPS();
-
-  // Navigate
   nav(u.role === 'admin' ? 'dashboard' : 'checkin');
 }
 
@@ -489,10 +604,10 @@ function buildMobileNav(role) {
   const items = [
     { page: 'checkin', icon: 'ti-clock-check', label: 'Check In' },
     { page: 'my-history', icon: 'ti-history', label: 'History' },
+    { page: 'profile', icon: 'ti-user-circle', label: 'Profile' },
   ];
   if (role === 'admin' || role === 'supervisor') {
     items.push({ page: 'office-today', icon: 'ti-users', label: 'Team' });
-    items.push({ page: 'emergency', icon: 'ti-alert-triangle', label: 'Emergency' });
   }
   if (role === 'admin') {
     items.push({ page: 'dashboard', icon: 'ti-layout-dashboard', label: 'Admin' });
@@ -552,6 +667,9 @@ function nav(page) {
     'all-attendance': renderAllAttendance,
     correct: renderCorrect,
     'approve-emergency': renderApproveEmergency,
+    'pending-registrations': renderPendingRegistrations,
+    'temp-assignments': renderTempAssignments,
+    profile: renderProfile,
     reports: renderReports,
     settings: renderSettings,
   };
@@ -596,6 +714,20 @@ function renderCheckin() {
         <span class="shift-badge"><i class="ti ti-clock"></i> ${shift.label} | In: ${shift.checkIn} &nbsp;|&nbsp; Out: ${shift.checkOut}</span>
       </div>
       ${gpsHtml}
+
+      <!-- Selfie Camera -->
+      <div style="margin:12px 0;">
+        <video id="selfie-video" autoplay playsinline muted style="width:100%; max-width:280px; border-radius:12px; background:#111; display:none;"></video>
+        <canvas id="selfie-canvas" style="display:none;"></canvas>
+        <img id="selfie-preview" style="width:100%; max-width:280px; border-radius:12px; display:none; border:3px solid var(--green);" alt="Selfie">
+        <div id="selfie-status" style="font-size:12px; margin-top:6px; color:var(--text2);"></div>
+        <div style="display:flex; gap:8px; justify-content:center; margin-top:8px; flex-wrap:wrap;">
+          <button class="btn btn-secondary btn-sm" id="btn-camera" onclick="startCamera()"><i class="ti ti-camera"></i> Open Camera</button>
+          <button class="btn btn-green btn-sm hidden" id="btn-capture" onclick="capturePhoto()"><i class="ti ti-camera-selfie"></i> Take Photo</button>
+          <button class="btn btn-secondary btn-sm hidden" id="btn-retake" onclick="retakePhoto()"><i class="ti ti-refresh"></i> Retake</button>
+        </div>
+      </div>
+
       <div style="display:flex; flex-direction:column; gap:12px; margin-top:8px;">
         <button class="checkin-btn green" id="btn-checkin" onclick="doCheckIn()" ${(!state.gps || state.gpsLoading) ? 'disabled' : ''}>
           <i class="ti ti-login" style="font-size:20px; margin-right:8px;"></i> Check In
@@ -605,11 +737,10 @@ function renderCheckin() {
         </button>
       </div>
       <div class="divider"></div>
-      <p style="font-size:12px; color:var(--text3);">GPS location is verified at the time of check-in. You must be within the office boundary.</p>
+      <p style="font-size:12px; color:var(--text3);">📷 A selfie photo is required for check-in. GPS + photo together prevent proxy check-ins.</p>
     </div>
   `);
 
-  // Live clock
   clearInterval(state.clockInterval);
   state.clockInterval = setInterval(() => {
     const el = document.getElementById('live-clock');
@@ -618,20 +749,66 @@ function renderCheckin() {
   }, 1000);
 }
 
+let _cameraStream = null;
+let _selfieDataUrl = null;
+
+async function startCamera() {
+  try {
+    _cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 320, height: 240 }, audio: false });
+    const video = document.getElementById('selfie-video');
+    video.srcObject = _cameraStream;
+    video.style.display = 'block';
+    document.getElementById('btn-camera').classList.add('hidden');
+    document.getElementById('btn-capture').classList.remove('hidden');
+    document.getElementById('selfie-status').textContent = 'Position your face and take a photo.';
+  } catch(e) {
+    showToast('Camera access denied. Please allow camera permission.', 'error');
+  }
+}
+
+function capturePhoto() {
+  const video = document.getElementById('selfie-video');
+  const canvas = document.getElementById('selfie-canvas');
+  canvas.width = 320; canvas.height = 240;
+  canvas.getContext('2d').drawImage(video, 0, 0, 320, 240);
+  _selfieDataUrl = canvas.toDataURL('image/jpeg', 0.7);
+  if (_cameraStream) _cameraStream.getTracks().forEach(t => t.stop());
+  video.style.display = 'none';
+  const preview = document.getElementById('selfie-preview');
+  preview.src = _selfieDataUrl;
+  preview.style.display = 'block';
+  document.getElementById('btn-capture').classList.add('hidden');
+  document.getElementById('btn-retake').classList.remove('hidden');
+  document.getElementById('selfie-status').textContent = '✓ Photo taken. You can now check in.';
+}
+
+function retakePhoto() {
+  _selfieDataUrl = null;
+  document.getElementById('selfie-preview').style.display = 'none';
+  document.getElementById('selfie-video').style.display = 'none';
+  document.getElementById('btn-retake').classList.add('hidden');
+  document.getElementById('btn-capture').classList.add('hidden');
+  document.getElementById('btn-camera').classList.remove('hidden');
+  document.getElementById('selfie-status').textContent = '';
+}
+
 async function doCheckIn() {
   if (!state.gps) { showToast('GPS location not available.', 'error'); return; }
+  if (!_selfieDataUrl) { showToast('Please take a selfie photo first.', 'error'); return; }
   setBtn('btn-checkin', true, 'Checking in...');
   const data = await api({
     action: 'checkIn',
     empId: state.user.id,
     lat: state.gps.lat,
     lng: state.gps.lng,
-    deviceNote: navigator.userAgent.slice(0, 40)
+    deviceNote: navigator.userAgent.slice(0, 40),
+    photoUrl: _selfieDataUrl
   });
   setBtn('btn-checkin', false, '<i class="ti ti-login"></i> Check In');
   if (!data) return;
   if (data.ok) {
     showToast(`Checked in at ${data.time} — ${data.status === 'late' ? '⚠ Late' : '✓ On time'}`, data.status === 'late' ? 'info' : 'success');
+    _selfieDataUrl = null;
   } else {
     showToast(data.error || 'Check-in failed', 'error');
   }
@@ -1558,6 +1735,204 @@ function printReport() {
   win.document.close();
 }
 
+// --- TEMP ASSIGNMENTS (Admin) ---
+async function renderTempAssignments() {
+  setContent(`<div class="empty"><i class="ti ti-loader-2"></i><p>Loading...</p></div>`);
+  const [data, emps, offices] = await Promise.all([
+    api({ action: 'getTempAssignments' }),
+    api({ action: 'getEmployees' }),
+    api({ action: 'getOffices' })
+  ]);
+  state.officesCache = offices?.data || [];
+  state.employeesCache = emps?.data || [];
+
+  const today_ = new Date().toISOString().split('T')[0];
+  const nextWeek = new Date(Date.now() + 7*24*60*60*1000).toISOString().split('T')[0];
+
+  setContent(`
+    <div class="page-header">
+      <div><div class="page-title">Temporary Office Assignments</div>
+      <div class="page-subtitle">For marketing staff working at other branches</div></div>
+      <button class="btn btn-primary btn-sm" onclick="showAddTempAssignment()"><i class="ti ti-plus"></i> New assignment</button>
+    </div>
+
+    <div class="card" style="margin-bottom:16px; background:var(--accent-bg); border-color:var(--accent-border);">
+      <div style="font-size:13px; color:var(--accent); line-height:1.7;">
+        <strong>How it works:</strong> When an employee is assigned temporarily (e.g. for marketing week), they check in at the temporary office location instead of their home branch. Shift is automatically set to Single Shift (7:40–17:00). Assignment expires automatically on the end date.
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><i class="ti ti-calendar-event"></i> Active & upcoming assignments</div>
+      ${!data?.data?.length ? `<div class="empty" style="padding:24px 0;"><i class="ti ti-circle-check" style="color:var(--green);"></i><p>No active temporary assignments.</p></div>` : `
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Employee</th><th>Temporary Office</th><th>From</th><th>To</th><th>Reason</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${data.data.map(r => `
+              <tr>
+                <td style="font-weight:500;">${r.empName}</td>
+                <td><span class="badge blue">${r.tempOfficeName}</span></td>
+                <td style="font-size:12px;">${r.fromDate}</td>
+                <td style="font-size:12px;">${r.toDate}</td>
+                <td style="font-size:12px; color:var(--text2);">${r.reason}</td>
+                <td><button class="btn btn-danger btn-sm" onclick="removeTempAssignment('${r.empId}','${r.empName}')"><i class="ti ti-x"></i> End</button></td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`}
+    </div>
+  `);
+}
+
+function showAddTempAssignment() {
+  const today_ = new Date().toISOString().split('T')[0];
+  const nextWeek = new Date(Date.now() + 7*24*60*60*1000).toISOString().split('T')[0];
+  const empOptions = (state.employeesCache || [])
+    .filter(e => e.status === 'active')
+    .map(e => `<option value="${e.id}">${e.name}</option>`).join('');
+
+  openModal('New Temporary Assignment', `
+    <div class="form-group"><label class="form-label">Employee</label>
+      <select class="form-select" id="ta-emp">${empOptions}</select>
+    </div>
+    <div class="form-group"><label class="form-label">Temporary Office</label>
+      <select class="form-select" id="ta-office">${buildOfficeOptions('')}</select>
+    </div>
+    <div class="grid-2">
+      <div class="form-group"><label class="form-label">From date</label>
+        <input class="form-input" id="ta-from" type="date" value="${today_}">
+      </div>
+      <div class="form-group"><label class="form-label">To date</label>
+        <input class="form-input" id="ta-to" type="date" value="${nextWeek}">
+      </div>
+    </div>
+    <div class="form-group"><label class="form-label">Reason</label>
+      <select class="form-select" id="ta-reason">
+        <option value="Marketing">Marketing week</option>
+        <option value="Training">Training</option>
+        <option value="Covering">Covering absent colleague</option>
+        <option value="Other">Other</option>
+      </select>
+    </div>`,
+    [{ label: 'Assign', cls: 'btn-primary', action: async () => {
+      const data = await api({
+        action: 'assignTempOffice',
+        empId: v('ta-emp'), tempOfficeId: v('ta-office'),
+        fromDate: v('ta-from'), toDate: v('ta-to'), reason: v('ta-reason'),
+        adminId: state.user.id
+      });
+      if (data?.ok) { closeModal(); showToast('Temporary assignment saved.', 'success'); renderTempAssignments(); }
+      else showToast(data?.error || 'Failed.', 'error');
+    }}]
+  );
+}
+
+async function removeTempAssignment(empId, empName) {
+  openModal('End assignment', `
+    <div style="text-align:center; padding:8px 0;">
+      <i class="ti ti-calendar-x" style="font-size:40px; color:var(--amber);"></i>
+      <p style="margin-top:12px; font-size:15px;">End temporary assignment for <strong>${empName}</strong>?</p>
+      <p style="margin-top:8px; font-size:13px; color:var(--text2);">They will return to checking in at their home branch.</p>
+    </div>`,
+    [{ label: 'End assignment', cls: 'btn-danger', action: async () => {
+      const data = await api({ action: 'clearTempOffice', empId });
+      if (data?.ok) { closeModal(); showToast('Assignment ended.', 'success'); renderTempAssignments(); }
+      else showToast(data?.error || 'Failed.', 'error');
+    }}]
+  );
+}
+
+// --- PROFILE ---
+function renderProfile() {
+  const u = state.user;
+  setContent(`
+    <div class="page-header"><div><div class="page-title">My Profile</div><div class="page-subtitle">${u.name}</div></div></div>
+    <div class="card" style="max-width:480px; margin-bottom:16px;">
+      <div style="display:flex; align-items:center; gap:16px; margin-bottom:20px;">
+        <div style="width:60px; height:60px; border-radius:50%; background:var(--accent-bg); color:var(--accent); display:flex; align-items:center; justify-content:center; font-size:22px; font-weight:700;">
+          ${u.name.split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase()}
+        </div>
+        <div>
+          <div style="font-size:17px; font-weight:600;">${u.name}</div>
+          <span class="badge ${u.role==='admin'?'purple':u.role==='supervisor'?'blue':'gray'}">${u.role}</span>
+        </div>
+      </div>
+      <table style="min-width:unset; font-size:14px;">
+        <tr><td style="color:var(--text2); padding:8px 16px 8px 0; border:none; white-space:nowrap;">Phone</td><td style="border:none; font-weight:500;">${u.phone}</td></tr>
+        <tr><td style="color:var(--text2); padding:8px 16px 8px 0; border:none;">Shift</td><td style="border:none; font-weight:500;">${(SHIFTS[u.shift]||SHIFTS.single).label}</td></tr>
+        <tr><td style="color:var(--text2); padding:8px 16px 8px 0; border:none;">Employee ID</td><td style="border:none; font-size:12px; color:var(--text3);">${u.id}</td></tr>
+      </table>
+    </div>
+    <div class="card" style="max-width:480px;">
+      <div class="card-title"><i class="ti ti-lock"></i> Change PIN</div>
+      <p style="font-size:13px; color:var(--text2); margin-bottom:14px;">Keep your account secure by using a unique 4-digit PIN that only you know.</p>
+      <div class="form-group"><label class="form-label">Current PIN</label><input class="form-input" id="cp-old" type="password" maxlength="4" placeholder="****"></div>
+      <div class="form-group"><label class="form-label">New PIN</label><input class="form-input" id="cp-new" type="password" maxlength="4" placeholder="****"></div>
+      <div class="form-group"><label class="form-label">Confirm new PIN</label><input class="form-input" id="cp-confirm" type="password" maxlength="4" placeholder="****"></div>
+      <button class="btn btn-primary" onclick="submitChangePin()"><i class="ti ti-lock-check"></i> Update PIN</button>
+    </div>
+  `);
+}
+
+async function submitChangePin() {
+  const oldPin = v('cp-old'), newPin = v('cp-new'), confirm_ = v('cp-confirm');
+  if (!oldPin || !newPin) { showToast('Fill all fields.', 'error'); return; }
+  if (newPin.length < 4) { showToast('PIN must be 4 digits.', 'error'); return; }
+  if (newPin !== confirm_) { showToast('PINs do not match.', 'error'); return; }
+  if (newPin === oldPin) { showToast('New PIN must be different from current.', 'error'); return; }
+  const data = await api({ action: 'changePin', empId: state.user.id, oldPin, newPin });
+  if (data?.ok) showToast('PIN updated successfully!', 'success');
+  else showToast(data?.error || 'Failed.', 'error');
+}
+
+// --- PENDING REGISTRATIONS (Admin) ---
+async function renderPendingRegistrations() {
+  setContent(`<div class="empty"><i class="ti ti-loader-2"></i><p>Loading...</p></div>`);
+  const data = await api({ action: 'getPendingRegistrations' });
+  if (!data?.ok) return;
+  setContent(`
+    <div class="page-header">
+      <div><div class="page-title">Registration Requests</div><div class="page-subtitle">${data.data.length} pending</div></div>
+      <button class="btn btn-secondary btn-sm" onclick="renderPendingRegistrations()"><i class="ti ti-refresh"></i> Refresh</button>
+    </div>
+    <div class="card">
+      ${data.data.length === 0 ? `<div class="empty" style="padding:32px 0;"><i class="ti ti-circle-check" style="color:var(--green);"></i><p>No pending registrations.</p></div>` : `
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name</th><th>Phone</th><th>Office</th><th>Shift</th><th>Submitted</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${data.data.map(r => `
+              <tr>
+                <td style="font-weight:500;">${r.name}</td>
+                <td>${r.phone}</td>
+                <td style="font-size:12px; color:var(--text2);">${r.officeName || '-'}</td>
+                <td style="font-size:12px;">${(SHIFTS[r.shift]||SHIFTS.single).label}</td>
+                <td style="font-size:11px; color:var(--text3);">${String(r.timestamp).slice(0,10)}</td>
+                <td>
+                  <div class="row-actions">
+                    <button class="btn btn-green btn-sm" onclick="decideRegistration(${r.rowIndex},'approved')"><i class="ti ti-check"></i> Approve</button>
+                    <button class="btn btn-danger btn-sm" onclick="decideRegistration(${r.rowIndex},'rejected')"><i class="ti ti-x"></i> Reject</button>
+                  </div>
+                </td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`}
+    </div>
+  `);
+}
+
+async function decideRegistration(rowIndex, decision) {
+  const data = await api({ action: 'approveRegistration', rowIndex, decision });
+  if (data?.ok) {
+    showToast(decision === 'approved' ? 'Registration approved! Employee can now log in.' : 'Registration rejected.', decision === 'approved' ? 'success' : 'info');
+    renderPendingRegistrations();
+  } else {
+    showToast(data?.error || 'Failed.', 'error');
+  }
+}
+
 // ============================================================
 // UTILITIES
 // ============================================================
@@ -1585,21 +1960,25 @@ function showToast(msg, type='info') {
   setTimeout(() => t.remove(), 4000);
 }
 
-function openModal(title, body, buttons=[]) {
+function openModal(title, body, buttons=[], forced=false) {
   document.getElementById('modal-title').textContent = title;
   document.getElementById('modal-body').innerHTML = body;
   document.getElementById('modal-footer').innerHTML = `
-    <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+    ${!forced ? '<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>' : ''}
     ${buttons.map((b,i) => `<button class="btn ${b.cls}" id="modal-btn-${i}">${b.label}</button>`).join('')}`;
   buttons.forEach((b,i) => {
     document.getElementById(`modal-btn-${i}`).onclick = b.action;
   });
-  document.getElementById('modal-overlay').classList.remove('hidden');
+  const overlay = document.getElementById('modal-overlay');
+  overlay.dataset.forced = forced ? 'true' : '';
+  overlay.classList.remove('hidden');
 }
 
 function closeModal(e) {
-  if (!e || e.target === document.getElementById('modal-overlay')) {
-    document.getElementById('modal-overlay').classList.add('hidden');
+  const overlay = document.getElementById('modal-overlay');
+  if (overlay.dataset.forced === 'true') return; // can't close forced modals
+  if (!e || e.target === overlay) {
+    overlay.classList.add('hidden');
   }
 }
 
