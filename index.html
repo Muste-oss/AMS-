@@ -658,17 +658,15 @@ function startGPS() {
     state.gpsError = null;
     state.gpsLoading = false;
     if (state.page === 'checkin') {
-      // If camera is active or selfie taken, only update GPS status bar — don't rebuild whole UI
-      if (_cameraStream || _selfieDataUrl) {
-        updateGpsStatus();
-      } else {
-        renderCheckin();
-      }
+      _selfieDataUrl ? updateGpsStatus() : renderCheckin();
     }
   }
 
   // Final error — only shown after ALL retries exhausted
   function showError(code) {
+    // Code 1 = permission denied (real), 2 = unavailable, 3 = timeout
+    // Only show "permission denied" for code 1. For 2 and 3, show a soft
+    // message so users don't think they need to change settings.
     if (code === 1) {
       state.gpsError = 'Location blocked. In your browser, go to Settings > Site Settings > Location and allow this site.';
     } else {
@@ -676,8 +674,7 @@ function startGPS() {
     }
     state.gpsLoading = false;
     if (state.page === 'checkin') {
-      if (_cameraStream || _selfieDataUrl) updateGpsStatus();
-      else renderCheckin();
+      _selfieDataUrl ? updateGpsStatus() : renderCheckin();
     }
   }
 
@@ -932,6 +929,7 @@ async function doCheckIn() {
     // Re-render first so the card exists, then show status
     renderCheckin();
     if (data.status === 'late') {
+      // Show persistent late banner inside the card AND a toast
       showToast('⚠ You checked in LATE!', 'info');
       const banner = document.createElement('div');
       banner.id = 'late-banner';
@@ -940,13 +938,9 @@ async function doCheckIn() {
         '<div style="font-size:16px;font-weight:700;color:#d97706;margin-top:4px;">Late Check-In</div>' +
         '<div style="font-size:14px;color:#92400e;margin-top:4px;">You checked in at <strong>' + data.time + '</strong></div>' +
         '<div style="font-size:12px;color:#b45309;margin-top:4px;">This has been recorded as a late arrival.</div>';
-      // Insert banner before the check-in/check-out buttons block
-      const btnBlock = document.querySelector('.checkin-card > div[style*="flex-direction:column"]');
-      if (btnBlock) btnBlock.before(banner);
-      else {
-        const card = document.querySelector('.checkin-card');
-        if (card) card.appendChild(banner);
-      }
+      // Insert banner before the check-in/check-out buttons
+      const btn = document.getElementById('btn-checkin');
+      if (btn) btn.closest('div').before(banner);
     } else {
       showToast('✓ Checked in on time at ' + data.time, 'success');
     }
@@ -974,71 +968,155 @@ async function doCheckOut() {
 async function renderMyHistory() {
   setContent(`<div class="empty"><i class="ti ti-loader-2"></i><p>Loading your attendance...</p></div>`);
   const data = await api({ action: 'getAttendance', empId: state.user.id });
-  if (!data || !data.ok) return;
+  if (!data || !data.ok) { setContent(`<div class="empty"><i class="ti ti-alert-circle"></i><p>Failed to load records.</p></div>`); return; }
 
   const records = data.data;
   const checkIns = records.filter(r => r.type === 'check_in');
   const checkOuts = {};
   records.filter(r => r.type === 'check_out').forEach(r => checkOuts[r.date] = r.checkOut);
 
+  // Today's record (for the status banner)
+  const todayStr = localDateStr();
+  const todayRec = checkIns.find(r => r.date === todayStr);
+  const todayBanner = todayRec
+    ? `<div style="background:var(--green-bg);border:2px solid var(--green-border);border-radius:12px;padding:16px 20px;margin-bottom:16px;display:flex;align-items:center;gap:14px;">
+        <i class="ti ti-circle-check" style="font-size:32px;color:var(--green);flex-shrink:0;"></i>
+        <div>
+          <div style="font-weight:700;font-size:15px;color:var(--green);">You checked in today</div>
+          <div style="font-size:13px;color:var(--text2);margin-top:2px;">
+            <strong>${todayStr}</strong> &nbsp;·&nbsp; Check-in: <strong>${todayRec.checkIn}</strong>
+            ${checkOuts[todayStr] ? `&nbsp;·&nbsp; Check-out: <strong>${checkOuts[todayStr]}</strong>` : `&nbsp;·&nbsp; <span style="color:var(--amber);">Not checked out yet</span>`}
+            &nbsp;·&nbsp; <span class="badge ${todayRec.status==='on_time'?'green':'amber'}">${todayRec.status.replace('_',' ')}</span>
+          </div>
+        </div>
+      </div>`
+    : `<div style="background:var(--amber-bg);border:2px solid var(--amber-border);border-radius:12px;padding:16px 20px;margin-bottom:16px;display:flex;align-items:center;gap:14px;">
+        <i class="ti ti-clock-off" style="font-size:32px;color:var(--amber);flex-shrink:0;"></i>
+        <div>
+          <div style="font-weight:700;font-size:15px;color:var(--amber);">No check-in recorded today</div>
+          <div style="font-size:13px;color:var(--text2);margin-top:2px;">${todayStr}</div>
+        </div>
+      </div>`;
+
   setContent(`
     <div class="page-header">
-      <div><div class="page-title">My Attendance History</div><div class="page-subtitle">${checkIns.length} records found</div></div>
+      <div><div class="page-title">My Attendance History</div><div class="page-subtitle">${checkIns.length} total records</div></div>
     </div>
+    ${todayBanner}
     <div class="card">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
+        <input class="form-input" type="month" id="hist-month" style="width:160px;"
+          value="${todayStr.slice(0,7)}" onchange="filterHistory()">
+        <button class="btn btn-secondary btn-sm" onclick="filterHistory()"><i class="ti ti-filter"></i> Filter</button>
+        <button class="btn btn-secondary btn-sm" onclick="clearHistFilter()"><i class="ti ti-x"></i> All records</button>
+      </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Date</th><th>Check In</th><th>Check Out</th><th>Status</th><th>Selfie</th></tr></thead>
-          <tbody>
-            ${checkIns.length ? checkIns.slice().reverse().map(r => `
-              <tr>
-                <td>${r.date}</td>
-                <td>${r.checkIn || '-'}</td>
-                <td>${checkOuts[r.date] || '-'}</td>
-                <td><span class="badge ${r.status === 'on_time' ? 'green' : r.status === 'late' ? 'amber' : r.status === 'emergency' ? 'blue' : 'gray'}">${r.status.replace('_',' ')}</span></td>
-                <td>${r.photoUrl ? `<img src="${r.photoUrl}" style="width:40px; height:40px; object-fit:cover; border-radius:6px; border:2px solid var(--border); cursor:pointer;" onclick="openModal('My Selfie — ${r.date}', '<div style=text-align:center><img src=${JSON.stringify(r.photoUrl)} style=width:100%;max-width:300px;border-radius:12px; alt=selfie></div>')" title="View selfie">` : '<span style="color:var(--text3);font-size:12px;">—</span>'}</td>
-              </tr>`).join('') : '<tr><td colspan="5" style="text-align:center; color:var(--text3); padding:32px;">No records yet</td></tr>'}
+          <tbody id="hist-tbody">
+            ${renderHistRows(checkIns, checkOuts)}
           </tbody>
         </table>
       </div>
     </div>
   `);
+  // Store for filter use
+  window._histCheckIns = checkIns;
+  window._histCheckOuts = checkOuts;
+}
+
+function localDateStr(d) {
+  const dt = d || new Date();
+  return dt.getFullYear() + '-' + String(dt.getMonth()+1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0');
+}
+
+function renderHistRows(checkIns, checkOuts) {
+  if (!checkIns.length) return '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:32px;">No records found</td></tr>';
+  return checkIns.slice().reverse().map(r => `
+    <tr>
+      <td style="white-space:nowrap;">${r.date}</td>
+      <td>${r.checkIn || '-'}</td>
+      <td>${checkOuts[r.date] || '-'}</td>
+      <td><span class="badge ${r.status==='on_time'?'green':r.status==='late'?'amber':r.status==='emergency'?'blue':'gray'}">${r.status.replace('_',' ')}</span></td>
+      <td>${r.photoUrl ? `<img src="${r.photoUrl}" style="width:40px;height:40px;object-fit:cover;border-radius:6px;border:2px solid var(--border);cursor:pointer;" onclick="openModal('My Selfie — ${r.date}','<div style=text-align:center><img src=&quot;${r.photoUrl}&quot; style=width:100%;max-width:300px;border-radius:12px alt=selfie></div>')" title="View selfie">` : '<span style="color:var(--text3);font-size:12px;">—</span>'}</td>
+    </tr>`).join('');
+}
+
+function filterHistory() {
+  const month = document.getElementById('hist-month')?.value; // "YYYY-MM"
+  if (!month || !window._histCheckIns) return;
+  const filtered = window._histCheckIns.filter(r => r.date.startsWith(month));
+  document.getElementById('hist-tbody').innerHTML = renderHistRows(filtered, window._histCheckOuts);
+}
+
+function clearHistFilter() {
+  if (!window._histCheckIns) return;
+  document.getElementById('hist-month').value = localDateStr().slice(0,7);
+  document.getElementById('hist-tbody').innerHTML = renderHistRows(window._histCheckIns, window._histCheckOuts);
 }
 
 // --- OFFICE TODAY (Supervisor) ---
-async function renderOfficeToday() {
+async function renderOfficeToday(dateStr) {
+  const selectedDate = dateStr || localDateStr();
   setContent(`<div class="empty"><i class="ti ti-loader-2"></i><p>Loading...</p></div>`);
-  const data = await api({ action: 'getTodaySummary', officeId: state.user.officeId });
-  if (!data || !data.ok) return;
-  const d = data;
+  // For today use getTodaySummary; for past dates use getAttendance
+  let employees = [], stats = { total:0, present:0, absent:0, late:0 };
+  if (selectedDate === localDateStr()) {
+    const data = await api({ action: 'getTodaySummary', officeId: state.user.officeId });
+    if (!data || !data.ok) { setContent(`<div class="empty"><i class="ti ti-alert-circle"></i><p>Failed to load.</p></div>`); return; }
+    stats = { total: data.total, present: data.present, absent: data.absent, late: data.late };
+    employees = data.employees || [];
+  } else {
+    const [attData, empData] = await Promise.all([
+      api({ action: 'getAttendance', date: selectedDate, officeId: state.user.officeId }),
+      api({ action: 'getEmployees' })
+    ]);
+    if (!attData?.ok || !empData?.ok) { setContent(`<div class="empty"><i class="ti ti-alert-circle"></i><p>Failed to load.</p></div>`); return; }
+    const officeEmps = empData.data.filter(e => e.status === 'active' && (state.user.role === 'admin' || e.officeId === state.user.officeId));
+    const checkIns = attData.data.filter(r => r.type === 'check_in');
+    const checkOuts = new Set(attData.data.filter(r => r.type === 'check_out').map(r => r.empId));
+    const checkedInMap = {};
+    checkIns.forEach(r => checkedInMap[r.empId] = r);
+    employees = officeEmps.map(e => ({
+      id: e.id, name: e.name, shift: e.shift,
+      status: checkedInMap[e.id] ? (checkOuts.has(e.id) ? 'checked_out' : 'present') : 'absent',
+      isLate: checkedInMap[e.id]?.status === 'late',
+      checkInTime: checkedInMap[e.id]?.checkIn || null
+    }));
+    const present = employees.filter(e => e.status !== 'absent').length;
+    stats = { total: officeEmps.length, present, absent: officeEmps.length - present, late: employees.filter(e => e.isLate).length };
+  }
+
   setContent(`
     <div class="page-header">
-      <div><div class="page-title">Today's Attendance</div><div class="page-subtitle">${new Date().toLocaleDateString()}</div></div>
-      <button class="btn btn-secondary btn-sm" onclick="renderOfficeToday()"><i class="ti ti-refresh"></i> Refresh</button>
+      <div><div class="page-title">Team Attendance</div><div class="page-subtitle">${selectedDate === localDateStr() ? 'Today — ' : ''}${selectedDate}</div></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input class="form-input" type="date" id="ot-date" value="${selectedDate}" style="width:150px;" max="${localDateStr()}"
+          onchange="renderOfficeToday(this.value)">
+        <button class="btn btn-secondary btn-sm" onclick="renderOfficeToday(document.getElementById('ot-date').value)"><i class="ti ti-refresh"></i></button>
+      </div>
     </div>
     <div class="grid-4" style="margin-bottom:20px;">
-      <div class="stat blue"><div class="stat-val">${d.total}</div><div class="stat-label">Total employees</div></div>
-      <div class="stat green"><div class="stat-val">${d.present}</div><div class="stat-label">Present today</div></div>
-      <div class="stat red"><div class="stat-val">${d.absent}</div><div class="stat-label">Absent</div></div>
-      <div class="stat amber"><div class="stat-val">${d.late}</div><div class="stat-label">Late arrivals</div></div>
+      <div class="stat blue"><div class="stat-val">${stats.total}</div><div class="stat-label">Total employees</div></div>
+      <div class="stat green"><div class="stat-val">${stats.present}</div><div class="stat-label">Present</div></div>
+      <div class="stat red"><div class="stat-val">${stats.absent}</div><div class="stat-label">Absent</div></div>
+      <div class="stat amber"><div class="stat-val">${stats.late}</div><div class="stat-label">Late arrivals</div></div>
     </div>
     <div class="card">
       <div class="table-wrap">
         <table>
           <thead><tr><th>Name</th><th>Shift</th><th>Check In</th><th>Status</th></tr></thead>
           <tbody>
-            ${(d.employees||[]).map(e => `
+            ${employees.length ? employees.map(e => `
               <tr>
                 <td style="font-weight:500;">${e.name}</td>
-                <td><span class="badge gray">${(SHIFTS[e.shift] || SHIFTS.single).label}</span></td>
+                <td><span class="badge gray">${(SHIFTS[e.shift]||SHIFTS.single).label}</span></td>
                 <td>${e.checkInTime || '-'}</td>
                 <td>
-                  <span class="badge ${e.status === 'present' ? 'green' : e.status === 'checked_out' ? 'blue' : 'red'}">
-                    ${e.status.replace('_',' ')}
-                  </span>
+                  <span class="badge ${e.status==='present'?'green':e.status==='checked_out'?'blue':'red'}">${e.status.replace('_',' ')}</span>
                   ${e.isLate ? '<span class="badge amber" style="margin-left:4px;">Late</span>' : ''}
                 </td>
-              </tr>`).join('')}
+              </tr>`).join('') : '<tr><td colspan="4" style="text-align:center;padding:24px;color:var(--text3);">No records for this date</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -1174,6 +1252,7 @@ async function renderEmployees() {
                 <td>
                   <div class="row-actions">
                     <button class="icon-btn edit" onclick="showEditEmployee('${e.id}')"><i class="ti ti-edit"></i></button>
+                    <button class="icon-btn" style="color:var(--accent);" onclick="showResetPin('${e.id}','${e.name.replace(/'/g,'')}')" title="Reset PIN"><i class="ti ti-lock-open"></i></button>
                     <button class="icon-btn delete" onclick="toggleEmployee('${e.id}','${e.status}')"><i class="ti ti-${e.status==='active'?'user-off':'user-check'}"></i></button>
                   </div>
                 </td>
@@ -1388,7 +1467,7 @@ function deleteOffice(id) {
 // --- ALL ATTENDANCE (Admin) ---
 async function renderAllAttendance() {
   setContent(`<div class="empty"><i class="ti ti-loader-2"></i><p>Loading...</p></div>`);
-  const today_ = getLocalDateStr();
+  const today_ = localDateStr();
   const data = await api({ action: 'getAttendance', date: today_ });
   if (!data?.ok) return;
   const records = data.data.filter(r => r.type === 'check_in');
@@ -1445,7 +1524,7 @@ function renderCorrect() {
     <div class="page-header"><div><div class="page-title">Correct Attendance</div><div class="page-subtitle">Manually fix or insert attendance records</div></div></div>
     <div class="card" style="max-width:500px;">
       <div class="form-group"><label class="form-label">Employee ID</label><input class="form-input" id="c-empid" placeholder="EMP..."></div>
-      <div class="form-group"><label class="form-label">Date</label><input class="form-input" id="c-date" type="date" value="${getLocalDateStr()}"></div>
+      <div class="form-group"><label class="form-label">Date</label><input class="form-input" id="c-date" type="date" value="${localDateStr()}"></div>
       <div class="grid-2">
         <div class="form-group"><label class="form-label">Check-in time</label><input class="form-input" id="c-in" type="time"></div>
         <div class="form-group"><label class="form-label">Check-out time</label><input class="form-input" id="c-out" type="time"></div>
@@ -1528,7 +1607,7 @@ async function renderReports() {
   const offices = await getOffices();
   const officeOptions = `<option value="">All Offices</option>` + offices.map(o => `<option value="${o.id}">${o.name}</option>`).join('');
   const today_ = new Date();
-  const todayStr = getLocalDateStr(today_);
+  const todayStr = localDateStr(today_);
 
   // Week range (Sat–Fri for Ethiopia)
   const dayOfWeek = today_.getDay();
@@ -1538,7 +1617,7 @@ async function renderReports() {
   weekEnd.setDate(weekStart.getDate() + 6);
 
   // Month range
-  const monthStart = getLocalDateStr(new Date(today_.getFullYear(), today_.getMonth(), 1));
+  const monthStart = localDateStr(new Date(today_.getFullYear(), today_.getMonth(), 1));
   const monthEnd = todayStr;
 
   setContent(`
@@ -1574,8 +1653,8 @@ async function renderReports() {
         </div>
         <div id="weekly-dates" class="hidden">
           <div class="grid-2">
-            <div class="form-group" style="margin-bottom:0;"><label class="form-label">Week start</label><input class="form-input" id="r-week-start" type="date" value="${getLocalDateStr(weekStart)}"></div>
-            <div class="form-group" style="margin-bottom:0;"><label class="form-label">Week end</label><input class="form-input" id="r-week-end" type="date" value="${getLocalDateStr(weekEnd)}"></div>
+            <div class="form-group" style="margin-bottom:0;"><label class="form-label">Week start</label><input class="form-input" id="r-week-start" type="date" value="${localDateStr(weekStart)}"></div>
+            <div class="form-group" style="margin-bottom:0;"><label class="form-label">Week end</label><input class="form-input" id="r-week-end" type="date" value="${localDateStr(weekEnd)}"></div>
           </div>
         </div>
         <div id="monthly-dates" class="hidden">
@@ -1607,8 +1686,7 @@ function toggleReportDates(type) {
 }
 
 async function generateReport() {
-  const typeEl = document.getElementById('r-type');
-  const type = typeEl ? typeEl.value : 'daily';
+  const type = v('r-type');
   const officeId = v('r-office');
   let dateFrom, dateTo, label;
 
@@ -1626,32 +1704,23 @@ async function generateReport() {
     label = `Report — ${dateFrom} to ${dateTo}`;
   }
 
-  if (!dateFrom || !dateTo) {
-    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-alert-circle"></i><p>Please select a valid date range.</p></div>`;
-    return;
-  }
-  if (dateFrom > dateTo) {
-    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-alert-circle"></i><p>Start date cannot be after end date.</p></div>`;
-    return;
-  }
-
   document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-loader-2"></i><p>Generating report...</p></div>`;
 
   const [attData, empData, offData] = await Promise.all([
-    api({ action: 'getAttendance', dateFrom, dateTo }),
+    api({ action: 'getAttendance', dateFrom, dateTo, officeId }),
     api({ action: 'getEmployees' }),
     api({ action: 'getOffices' })
   ]);
 
   if (!attData?.ok || !empData?.ok) {
-    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-alert-circle" style="color:var(--red)"></i><p>Failed to load data. Check your connection and try again.</p><p style="font-size:12px;color:var(--text3);margin-top:6px;">${!attData?.ok ? 'Attendance API error.' : ''} ${!empData?.ok ? 'Employee API error.' : ''}</p></div>`;
+    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-alert-circle"></i><p>Failed to load data.</p></div>`;
     return;
   }
 
   const offMap = {};
   (offData?.data || []).forEach(o => offMap[o.id] = o.name);
 
-  // Filter attendance by date range and office (client-side filter for office)
+  // Filter attendance by date range and office
   const allAtt = attData.data.filter(r => {
     if (r.date < dateFrom || r.date > dateTo) return false;
     if (officeId && r.officeId !== officeId) return false;
@@ -1660,13 +1729,8 @@ async function generateReport() {
 
   // Filter active employees by office
   const employees = empData.data.filter(e =>
-    e.status === 'active' && (!officeId || e.officeId === officeId)
+    e.status === 'active' && (officeId ? e.officeId === officeId : true)
   );
-
-  if (employees.length === 0) {
-    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-users-off"></i><p>No active employees found${officeId ? ' for the selected office' : ''}.</p></div>`;
-    return;
-  }
 
   // Build per-employee per-date summary
   const dates = getDatesInRange(dateFrom, dateTo);
@@ -1824,7 +1888,7 @@ function getDatesInRange(from, to) {
   const end = new Date(to);
   while (cur <= end) {
     const d = cur.getDay();
-    if (d !== 0) dates.push(getLocalDateStr(cur)); // skip Sunday
+    if (d !== 0) dates.push(localDateStr(cur)); // skip Sunday
     cur.setDate(cur.getDate() + 1);
   }
   return dates;
@@ -1908,8 +1972,8 @@ async function renderTempAssignments() {
   state.officesCache = offices?.data || [];
   state.employeesCache = emps?.data || [];
 
-  const today_ = getLocalDateStr();
-  const nextWeek = getLocalDateStr(new Date(Date.now() + 7*24*60*60*1000));
+  const today_ = localDateStr();
+  const nextWeek = localDateStr(new Date(Date.now() + 7*24*60*60*1000));
 
   setContent(`
     <div class="page-header">
@@ -1948,8 +2012,8 @@ async function renderTempAssignments() {
 }
 
 function showAddTempAssignment() {
-  const today_ = getLocalDateStr();
-  const nextWeek = getLocalDateStr(new Date(Date.now() + 7*24*60*60*1000));
+  const today_ = localDateStr();
+  const nextWeek = localDateStr(new Date(Date.now() + 7*24*60*60*1000));
   const empOptions = (state.employeesCache || [])
     .filter(e => e.status === 'active')
     .map(e => `<option value="${e.id}">${e.name}</option>`).join('');
@@ -2039,13 +2103,50 @@ function renderProfile() {
 
 async function submitChangePin() {
   const oldPin = v('cp-old'), newPin = v('cp-new'), confirm_ = v('cp-confirm');
-  if (!oldPin || !newPin) { showToast('Fill all fields.', 'error'); return; }
-  if (newPin.length < 4) { showToast('PIN must be 4 digits.', 'error'); return; }
+  if (!oldPin || !newPin || !confirm_) { showToast('Please fill all three fields.', 'error'); return; }
+  if (newPin.length < 4) { showToast('New PIN must be 4 digits.', 'error'); return; }
   if (newPin !== confirm_) { showToast('PINs do not match.', 'error'); return; }
   if (newPin === oldPin) { showToast('New PIN must be different from current.', 'error'); return; }
+  const btn = document.querySelector('[onclick="submitChangePin()"]');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader-2"></i> Updating...'; }
   const data = await api({ action: 'changePin', empId: state.user.id, oldPin, newPin });
-  if (data?.ok) showToast('PIN updated successfully!', 'success');
-  else showToast(data?.error || 'Failed.', 'error');
+  if (btn) { btn.disabled = false; btn.innerHTML = '<i class="ti ti-lock-check"></i> Update PIN'; }
+  if (data?.ok) {
+    // Clear fields
+    ['cp-old','cp-new','cp-confirm'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    showToast('PIN updated successfully!', 'success');
+  } else {
+    showToast(data?.error || 'Failed — check your current PIN is correct.', 'error');
+  }
+}
+
+// --- RESET PIN (Admin) ---
+function showResetPin(empId, empName) {
+  openModal(`Reset PIN — ${empName}`, `
+    <div style="background:var(--amber-bg);border:1px solid var(--amber-border);border-radius:8px;padding:10px 14px;font-size:13px;color:var(--amber);margin-bottom:16px;">
+      <strong>Admin reset:</strong> You do not need the employee's current PIN. They will be forced to change it on next login.
+    </div>
+    <div class="form-group">
+      <label class="form-label">New temporary PIN (4 digits)</label>
+      <input class="form-input" id="rp-new" type="password" maxlength="4" placeholder="****">
+    </div>
+    <div class="form-group">
+      <label class="form-label">Confirm new PIN</label>
+      <input class="form-input" id="rp-confirm" type="password" maxlength="4" placeholder="****">
+    </div>`,
+    [{ label: 'Reset PIN', cls: 'btn-primary', action: async () => {
+      const newPin = v('rp-new'), confirm_ = v('rp-confirm');
+      if (!newPin || newPin.length < 4) { showToast('Enter a 4-digit PIN.', 'error'); return; }
+      if (newPin !== confirm_) { showToast('PINs do not match.', 'error'); return; }
+      const data = await api({ action: 'resetPin', empId, newPin, requesterId: state.user.id });
+      if (data?.ok) {
+        closeModal();
+        showToast(`PIN reset for ${empName}. They must change it on next login.`, 'success');
+      } else {
+        showToast(data?.error || 'Reset failed.', 'error');
+      }
+    }}]
+  );
 }
 
 // --- PENDING REGISTRATIONS (Admin) ---
@@ -2130,16 +2231,6 @@ async function getOffices() {
 }
 
 function v(id) { return (document.getElementById(id) || {}).value || ''; }
-
-// Returns today's date in YYYY-MM-DD using LOCAL timezone (not UTC).
-// Using toISOString() gives UTC which can be the wrong day in EAT (UTC+3).
-function getLocalDateStr(d) {
-  const dt = d || new Date();
-  const yyyy = dt.getFullYear();
-  const mm   = String(dt.getMonth() + 1).padStart(2, '0');
-  const dd   = String(dt.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
 
 function setBtn(id, disabled, html) {
   const el = document.getElementById(id);
