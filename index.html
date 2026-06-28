@@ -658,15 +658,17 @@ function startGPS() {
     state.gpsError = null;
     state.gpsLoading = false;
     if (state.page === 'checkin') {
-      _selfieDataUrl ? updateGpsStatus() : renderCheckin();
+      // If camera is active or selfie taken, only update GPS status bar — don't rebuild whole UI
+      if (_cameraStream || _selfieDataUrl) {
+        updateGpsStatus();
+      } else {
+        renderCheckin();
+      }
     }
   }
 
   // Final error — only shown after ALL retries exhausted
   function showError(code) {
-    // Code 1 = permission denied (real), 2 = unavailable, 3 = timeout
-    // Only show "permission denied" for code 1. For 2 and 3, show a soft
-    // message so users don't think they need to change settings.
     if (code === 1) {
       state.gpsError = 'Location blocked. In your browser, go to Settings > Site Settings > Location and allow this site.';
     } else {
@@ -674,7 +676,8 @@ function startGPS() {
     }
     state.gpsLoading = false;
     if (state.page === 'checkin') {
-      _selfieDataUrl ? updateGpsStatus() : renderCheckin();
+      if (_cameraStream || _selfieDataUrl) updateGpsStatus();
+      else renderCheckin();
     }
   }
 
@@ -929,7 +932,6 @@ async function doCheckIn() {
     // Re-render first so the card exists, then show status
     renderCheckin();
     if (data.status === 'late') {
-      // Show persistent late banner inside the card AND a toast
       showToast('⚠ You checked in LATE!', 'info');
       const banner = document.createElement('div');
       banner.id = 'late-banner';
@@ -938,9 +940,13 @@ async function doCheckIn() {
         '<div style="font-size:16px;font-weight:700;color:#d97706;margin-top:4px;">Late Check-In</div>' +
         '<div style="font-size:14px;color:#92400e;margin-top:4px;">You checked in at <strong>' + data.time + '</strong></div>' +
         '<div style="font-size:12px;color:#b45309;margin-top:4px;">This has been recorded as a late arrival.</div>';
-      // Insert banner before the check-in/check-out buttons
-      const btn = document.getElementById('btn-checkin');
-      if (btn) btn.closest('div').before(banner);
+      // Insert banner before the check-in/check-out buttons block
+      const btnBlock = document.querySelector('.checkin-card > div[style*="flex-direction:column"]');
+      if (btnBlock) btnBlock.before(banner);
+      else {
+        const card = document.querySelector('.checkin-card');
+        if (card) card.appendChild(banner);
+      }
     } else {
       showToast('✓ Checked in on time at ' + data.time, 'success');
     }
@@ -1382,7 +1388,7 @@ function deleteOffice(id) {
 // --- ALL ATTENDANCE (Admin) ---
 async function renderAllAttendance() {
   setContent(`<div class="empty"><i class="ti ti-loader-2"></i><p>Loading...</p></div>`);
-  const today_ = new Date().toISOString().split('T')[0];
+  const today_ = getLocalDateStr();
   const data = await api({ action: 'getAttendance', date: today_ });
   if (!data?.ok) return;
   const records = data.data.filter(r => r.type === 'check_in');
@@ -1439,7 +1445,7 @@ function renderCorrect() {
     <div class="page-header"><div><div class="page-title">Correct Attendance</div><div class="page-subtitle">Manually fix or insert attendance records</div></div></div>
     <div class="card" style="max-width:500px;">
       <div class="form-group"><label class="form-label">Employee ID</label><input class="form-input" id="c-empid" placeholder="EMP..."></div>
-      <div class="form-group"><label class="form-label">Date</label><input class="form-input" id="c-date" type="date" value="${new Date().toISOString().split('T')[0]}"></div>
+      <div class="form-group"><label class="form-label">Date</label><input class="form-input" id="c-date" type="date" value="${getLocalDateStr()}"></div>
       <div class="grid-2">
         <div class="form-group"><label class="form-label">Check-in time</label><input class="form-input" id="c-in" type="time"></div>
         <div class="form-group"><label class="form-label">Check-out time</label><input class="form-input" id="c-out" type="time"></div>
@@ -1522,7 +1528,7 @@ async function renderReports() {
   const offices = await getOffices();
   const officeOptions = `<option value="">All Offices</option>` + offices.map(o => `<option value="${o.id}">${o.name}</option>`).join('');
   const today_ = new Date();
-  const todayStr = today_.toISOString().split('T')[0];
+  const todayStr = getLocalDateStr(today_);
 
   // Week range (Sat–Fri for Ethiopia)
   const dayOfWeek = today_.getDay();
@@ -1532,7 +1538,7 @@ async function renderReports() {
   weekEnd.setDate(weekStart.getDate() + 6);
 
   // Month range
-  const monthStart = new Date(today_.getFullYear(), today_.getMonth(), 1).toISOString().split('T')[0];
+  const monthStart = getLocalDateStr(new Date(today_.getFullYear(), today_.getMonth(), 1));
   const monthEnd = todayStr;
 
   setContent(`
@@ -1568,8 +1574,8 @@ async function renderReports() {
         </div>
         <div id="weekly-dates" class="hidden">
           <div class="grid-2">
-            <div class="form-group" style="margin-bottom:0;"><label class="form-label">Week start</label><input class="form-input" id="r-week-start" type="date" value="${weekStart.toISOString().split('T')[0]}"></div>
-            <div class="form-group" style="margin-bottom:0;"><label class="form-label">Week end</label><input class="form-input" id="r-week-end" type="date" value="${weekEnd.toISOString().split('T')[0]}"></div>
+            <div class="form-group" style="margin-bottom:0;"><label class="form-label">Week start</label><input class="form-input" id="r-week-start" type="date" value="${getLocalDateStr(weekStart)}"></div>
+            <div class="form-group" style="margin-bottom:0;"><label class="form-label">Week end</label><input class="form-input" id="r-week-end" type="date" value="${getLocalDateStr(weekEnd)}"></div>
           </div>
         </div>
         <div id="monthly-dates" class="hidden">
@@ -1601,7 +1607,8 @@ function toggleReportDates(type) {
 }
 
 async function generateReport() {
-  const type = v('r-type');
+  const typeEl = document.getElementById('r-type');
+  const type = typeEl ? typeEl.value : 'daily';
   const officeId = v('r-office');
   let dateFrom, dateTo, label;
 
@@ -1619,23 +1626,32 @@ async function generateReport() {
     label = `Report — ${dateFrom} to ${dateTo}`;
   }
 
+  if (!dateFrom || !dateTo) {
+    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-alert-circle"></i><p>Please select a valid date range.</p></div>`;
+    return;
+  }
+  if (dateFrom > dateTo) {
+    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-alert-circle"></i><p>Start date cannot be after end date.</p></div>`;
+    return;
+  }
+
   document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-loader-2"></i><p>Generating report...</p></div>`;
 
   const [attData, empData, offData] = await Promise.all([
-    api({ action: 'getAttendance', dateFrom, dateTo, officeId }),
+    api({ action: 'getAttendance', dateFrom, dateTo }),
     api({ action: 'getEmployees' }),
     api({ action: 'getOffices' })
   ]);
 
   if (!attData?.ok || !empData?.ok) {
-    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-alert-circle"></i><p>Failed to load data.</p></div>`;
+    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-alert-circle" style="color:var(--red)"></i><p>Failed to load data. Check your connection and try again.</p><p style="font-size:12px;color:var(--text3);margin-top:6px;">${!attData?.ok ? 'Attendance API error.' : ''} ${!empData?.ok ? 'Employee API error.' : ''}</p></div>`;
     return;
   }
 
   const offMap = {};
   (offData?.data || []).forEach(o => offMap[o.id] = o.name);
 
-  // Filter attendance by date range and office
+  // Filter attendance by date range and office (client-side filter for office)
   const allAtt = attData.data.filter(r => {
     if (r.date < dateFrom || r.date > dateTo) return false;
     if (officeId && r.officeId !== officeId) return false;
@@ -1644,8 +1660,13 @@ async function generateReport() {
 
   // Filter active employees by office
   const employees = empData.data.filter(e =>
-    e.status === 'active' && (officeId ? e.officeId === officeId : true)
+    e.status === 'active' && (!officeId || e.officeId === officeId)
   );
+
+  if (employees.length === 0) {
+    document.getElementById('report-result').innerHTML = `<div class="empty"><i class="ti ti-users-off"></i><p>No active employees found${officeId ? ' for the selected office' : ''}.</p></div>`;
+    return;
+  }
 
   // Build per-employee per-date summary
   const dates = getDatesInRange(dateFrom, dateTo);
@@ -1803,7 +1824,7 @@ function getDatesInRange(from, to) {
   const end = new Date(to);
   while (cur <= end) {
     const d = cur.getDay();
-    if (d !== 0) dates.push(cur.toISOString().split('T')[0]); // skip Sunday
+    if (d !== 0) dates.push(getLocalDateStr(cur)); // skip Sunday
     cur.setDate(cur.getDate() + 1);
   }
   return dates;
@@ -1887,8 +1908,8 @@ async function renderTempAssignments() {
   state.officesCache = offices?.data || [];
   state.employeesCache = emps?.data || [];
 
-  const today_ = new Date().toISOString().split('T')[0];
-  const nextWeek = new Date(Date.now() + 7*24*60*60*1000).toISOString().split('T')[0];
+  const today_ = getLocalDateStr();
+  const nextWeek = getLocalDateStr(new Date(Date.now() + 7*24*60*60*1000));
 
   setContent(`
     <div class="page-header">
@@ -1927,8 +1948,8 @@ async function renderTempAssignments() {
 }
 
 function showAddTempAssignment() {
-  const today_ = new Date().toISOString().split('T')[0];
-  const nextWeek = new Date(Date.now() + 7*24*60*60*1000).toISOString().split('T')[0];
+  const today_ = getLocalDateStr();
+  const nextWeek = getLocalDateStr(new Date(Date.now() + 7*24*60*60*1000));
   const empOptions = (state.employeesCache || [])
     .filter(e => e.status === 'active')
     .map(e => `<option value="${e.id}">${e.name}</option>`).join('');
@@ -2109,6 +2130,16 @@ async function getOffices() {
 }
 
 function v(id) { return (document.getElementById(id) || {}).value || ''; }
+
+// Returns today's date in YYYY-MM-DD using LOCAL timezone (not UTC).
+// Using toISOString() gives UTC which can be the wrong day in EAT (UTC+3).
+function getLocalDateStr(d) {
+  const dt = d || new Date();
+  const yyyy = dt.getFullYear();
+  const mm   = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd   = String(dt.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
 
 function setBtn(id, disabled, html) {
   const el = document.getElementById(id);
